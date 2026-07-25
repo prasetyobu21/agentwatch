@@ -355,9 +355,61 @@ func installAgyHooks(executable, home string) error {
 	return nil
 }
 
+func openCodePlugin() []byte {
+	return []byte(`export const AgentWatch = async () => {
+  const emit = (sessionID, state, summary, tool) => {
+    if (!sessionID) return
+    void fetch("http://127.0.0.1:8765/v1/event", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ version: 1, sessionId: "opencode:" + sessionID, agent: "opencode", state, confidence: 1, summary, tool, source: "opencode-plugin" }),
+    }).catch(() => {})
+  }
+
+  return {
+    event: async ({ event }) => {
+      const p = event.properties
+      switch (event.type) {
+        case "session.created": emit(p.info.id, "idle", "Ready"); break
+        case "session.status": emit(p.sessionID, p.status.type === "idle" ? "idle" : "running", p.status.type === "idle" ? "Turn complete" : "Running"); break
+        case "session.idle": emit(p.sessionID, "idle", "Turn complete"); break
+        case "session.error": emit(p.sessionID, "failed", "Turn failed"); break
+        case "permission.asked": emit(p.sessionID, "permission_required", "Permission required", p.permission); break
+        case "permission.replied": emit(p.sessionID, "running", "Running"); break
+        case "question.asked": emit(p.sessionID, "input_required", "Input required"); break
+        case "question.replied": case "question.rejected": emit(p.sessionID, "running", "Running"); break
+        case "tool.execute.before": emit(p.sessionID, "executing_tool", p.tool, p.tool); break
+        case "tool.execute.after": emit(p.sessionID, "running", "Running", p.tool); break
+      }
+    },
+  }
+}
+`)
+}
+
+func installOpenCodePlugin(home string) error {
+	if _, err := exec.LookPath("opencode"); err != nil {
+		return errors.New("opencode is not installed")
+	}
+	path := filepath.Join(home, ".config", "opencode", "plugins", "agentwatch.ts")
+	want := openCodePlugin()
+	if got, err := os.ReadFile(path); err == nil {
+		if bytes.Equal(got, want) {
+			return nil
+		}
+		return fmt.Errorf("refusing to replace existing plugin at %s", path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, want, 0600)
+}
+
 func runHooksCommand(args []string) error {
-	if len(args) != 2 || args[0] != "install" || (args[1] != "codex" && args[1] != "claude" && args[1] != "agy" && args[1] != "all") {
-		return errors.New("usage: aw hooks install <codex|claude|agy|all>")
+	if len(args) != 2 || args[0] != "install" || (args[1] != "codex" && args[1] != "claude" && args[1] != "agy" && args[1] != "opencode" && args[1] != "all") {
+		return errors.New("usage: aw hooks install <codex|claude|agy|opencode|all>")
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -377,6 +429,9 @@ func runHooksCommand(args []string) error {
 		if _, err := exec.LookPath("agy"); err == nil {
 			agents = append(agents, "agy")
 		}
+		if _, err := exec.LookPath("opencode"); err == nil {
+			agents = append(agents, "opencode")
+		}
 	}
 	for _, agent := range agents {
 		if agent == "agy" {
@@ -384,6 +439,13 @@ func runHooksCommand(args []string) error {
 				return fmt.Errorf("agy: %w", err)
 			}
 			fmt.Println("agy hooks installed as the isolated agentwatch plugin")
+			continue
+		}
+		if agent == "opencode" {
+			if err := installOpenCodePlugin(home); err != nil {
+				return fmt.Errorf("opencode: %w", err)
+			}
+			fmt.Println("opencode hooks installed as the isolated agentwatch plugin")
 			continue
 		}
 		path := filepath.Join(home, "."+agent, "hooks.json")
@@ -895,7 +957,7 @@ func (pw *ParserWriter) deliverEvent(event ipc.AgentEvent) {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Println("Usage: aw <command> [args...] | aw hooks install <codex|claude|agy|all>")
+		fmt.Println("Usage: aw <command> [args...] | aw hooks install <codex|claude|agy|opencode|all>")
 		os.Exit(1)
 	}
 	if os.Args[1] == "hook" {

@@ -86,6 +86,23 @@ func TestAgyPluginIsObservationOnly(t *testing.T) {
 	}
 }
 
+func TestOpenCodePluginTracksLifecycleWithoutContent(t *testing.T) {
+	plugin := openCodePlugin()
+	for _, event := range []string{"session.status", "session.idle", "permission.asked", "question.asked", "tool.execute.before"} {
+		if !bytes.Contains(plugin, []byte(event)) {
+			t.Fatalf("missing %s", event)
+		}
+	}
+	if !bytes.Contains(plugin, []byte(`sessionId: "opencode:" + sessionID`)) || !bytes.Contains(plugin, []byte(`source: "opencode-plugin"`)) {
+		t.Fatal("missing normalized AgentWatch event")
+	}
+	for _, forbidden := range []string{"prompt", "arguments", "output"} {
+		if bytes.Contains(plugin, []byte(forbidden)) {
+			t.Fatalf("plugin must not forward %s", forbidden)
+		}
+	}
+}
+
 func TestInstallHooksPreservesSettingsAndIsIdempotent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	original := []byte("{\n  \"permissions\": {\"allow\": [\"Read\"]},\n  \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"existing\"}]}]}\n}\n")

@@ -1,6 +1,6 @@
 # AgentWatch 🕶️
 
-AgentWatch is a lightweight, real-time activity tracker for CLI-based AI coding agents such as Codex CLI, Claude Code, and Antigravity (`agy`). It shows when an agent is working, needs permission or input, or has finished—directly in the macOS menu bar and MacBook notch.
+AgentWatch is a lightweight, real-time activity tracker for CLI-based AI coding agents such as Codex CLI, Claude Code, Antigravity (`agy`), and OpenCode. It shows when an agent is working, needs permission or input, or has finished—directly in the macOS menu bar and MacBook notch.
 
 > [!IMPORTANT]
 > AgentWatch is an early-access macOS project. There is no signed binary release or Homebrew package yet, so early adopters currently build it from source.
@@ -14,7 +14,7 @@ AgentWatch is a lightweight, real-time activity tracker for CLI-based AI coding 
 - Distinguishes starting, running, tool execution, permission, input, completion, failure, and orphaned states.
 - Shows permission and input attention indicators in the notch.
 - Recognizes Codex's terminal-title activity signal and interactive composer.
-- Tracks ordinary Codex, Claude, and Antigravity launches through lifecycle hooks.
+- Tracks ordinary Codex, Claude, Antigravity, and OpenCode launches through lifecycle hooks.
 - Preserves interactive terminal behavior through a pseudo-terminal (PTY).
 - Runs locally without sending prompts or terminal output to an external AgentWatch service.
 
@@ -26,7 +26,7 @@ AgentWatch is a lightweight, real-time activity tracker for CLI-based AI coding 
 - Git
 - Go 1.26.5 or the version declared in [`go.mod`](go.mod)
 - Xcode Command Line Tools with Swift 5.9 or newer
-- At least one supported CLI agent already installed, such as `codex`, `claude`, or `agy`
+- At least one supported CLI agent already installed, such as `codex`, `claude`, `agy`, or `opencode`
 
 Install the Xcode Command Line Tools if needed:
 
@@ -95,6 +95,7 @@ Install only one integration if preferred:
 aw hooks install codex
 aw hooks install claude
 aw hooks install agy
+aw hooks install opencode
 ```
 
 The command installs these integrations:
@@ -102,6 +103,7 @@ The command installs these integrations:
 - Codex: `~/.codex/hooks.json`
 - Claude: `~/.claude/settings.json`
 - Antigravity: an isolated `agentwatch` plugin through `agy plugin install`
+- OpenCode: `~/.config/opencode/plugins/agentwatch.ts`
 
 Existing Codex and Claude settings are preserved. Before changing one of their
 existing files, AgentWatch creates an adjacent `.agentwatch.bak` once. The
@@ -119,6 +121,7 @@ Keep AgentWatch running and launch agents normally—no wrapper:
 codex
 claude
 agy
+opencode
 ```
 
 Arguments are passed directly to each agent:
@@ -127,6 +130,7 @@ Arguments are passed directly to each agent:
 codex --model <model>
 claude --continue
 agy --continue
+opencode --continue
 ```
 
 The PTY wrapper remains available as a fallback. Wrapped sessions automatically
@@ -202,7 +206,7 @@ Make sure:
 
 1. The eye icon is visible in the menu bar.
 2. Hooks were installed with `aw hooks install all` and the agent was restarted.
-3. Codex, Claude, or Antigravity was launched directly after hook installation.
+3. Codex, Claude, Antigravity, or OpenCode was launched directly after hook installation.
 4. Port `127.0.0.1:8765` is not already occupied by another program.
 
 Check the daemon snapshot:
@@ -231,13 +235,13 @@ The terminal application may independently retain visible content in its scrollb
 
 ```mermaid
 graph TD
-    A["Codex, Claude, and Antigravity hooks"] -- "structured lifecycle events" --> B["Local Daemon (agentwatchd)"]
+    A["Codex, Claude, Antigravity, and OpenCode hooks"] -- "structured lifecycle events" --> B["Local Daemon (agentwatchd)"]
     E["CLI Wrapper (aw fallback)"] -- "state events" --> B
     C["macOS App (AgentWatch)"] -- "local status stream" --> B
     C -- "renders" --> D["Notch and Menu Bar"]
 ```
 
-1. **Hooks:** Codex, Claude, and Antigravity invoke the local `aw hook` relay, which emits normalized state metadata without participating in tool permission decisions.
+1. **Hooks:** Codex, Claude, and Antigravity invoke the local `aw hook` relay; OpenCode uses its local plugin API. Both emit normalized state metadata without participating in tool permission decisions.
 2. **CLI wrapper (`aw`):** Provides PTY-based tracking as a fallback.
 3. **Daemon (`agentwatchd`):** Coordinates sessions on `127.0.0.1:8765` and publishes snapshots and server-sent events.
 4. **macOS app (`AgentWatch`):** Starts the bundled daemon, consumes its local state stream, and renders the menu-bar and notch interfaces.
