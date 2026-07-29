@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import CoreGraphics
+import Combine
 
 @main
 struct AgentWatchApp: App {
@@ -17,7 +18,7 @@ struct AgentWatchApp: App {
                 
                 Divider()
                 
-                let activeSessions = Array(appDelegate.daemonClient.sessions.values).filter { !["idle", "completed", "failed", "orphaned"].contains($0.state) }
+                let activeSessions = Array(appDelegate.daemonClient.sessions.values).filter(\.isActive)
                 if activeSessions.isEmpty {
                     Text("No active agents (Idle)")
                         .foregroundColor(.gray)
@@ -51,6 +52,10 @@ struct AgentWatchApp: App {
                     .padding(.vertical, 4)
                 }
                 
+                Divider()
+
+                SleepControls(manager: appDelegate.sleepManager)
+
                 Divider()
                 
                 Text("Prototype Controls")
@@ -103,12 +108,17 @@ struct AgentWatchApp: App {
 class AppDelegate: NSObject, NSApplicationDelegate {
     private var notchWindows: [String: NSPanel] = [:]
     var daemonClient = DaemonClient()
+    let sleepManager = SleepManager()
     let displayManager = DisplayManager()
     private var daemonProcess: Process? = nil
     private var screenParametersObserver: NSObjectProtocol?
+    private var sessionsObserver: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         startDaemonIfNeeded()
+        sessionsObserver = daemonClient.$sessions.sink { [weak self] sessions in
+            self?.sleepManager.update(activeCount: sessions.values.filter(\.isActive).count)
+        }
         screenParametersObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
@@ -125,6 +135,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if let screenParametersObserver {
             NotificationCenter.default.removeObserver(screenParametersObserver)
         }
+        sleepManager.restoreNormalSleep()
         daemonProcess?.terminate()
     }
     
@@ -329,9 +340,7 @@ struct NotchView: View {
     }
 
     private var activeSessions: [AgentSession] {
-        daemonClient.sessions.values.filter {
-            ["starting", "running", "executing_tool", "permission_resolving", "permission_required", "input_required"].contains($0.state)
-        }
+        daemonClient.sessions.values.filter(\.isActive)
     }
 
     // The notch must derive both its visibility and its icon from the same
