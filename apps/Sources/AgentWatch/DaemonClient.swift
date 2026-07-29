@@ -30,6 +30,9 @@ struct AgentSession: Codable, Identifiable, Equatable {
         }
     }
     var message: String? { summary }
+    var isActive: Bool {
+        ["starting", "running", "executing_tool", "permission_resolving", "permission_required", "input_required"].contains(state)
+    }
 }
 
 final class DaemonClient: NSObject, ObservableObject, URLSessionDataDelegate {
