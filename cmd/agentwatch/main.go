@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -62,6 +63,8 @@ type hookInput struct {
 	SessionID         string `json:"session_id"`
 	ConversationID    string `json:"conversationId"`
 	HookEventName     string `json:"hook_event_name"`
+	TranscriptPath    string `json:"transcript_path"`
+	RolloutPath       string `json:"rollout_path"`
 	ToolName          string `json:"tool_name"`
 	NotificationType  string `json:"notification_type"`
 	TerminationReason string `json:"terminationReason"`
@@ -80,36 +83,49 @@ func hookEvent(agent string, input hookInput) (ipc.AgentEvent, bool) {
 		Agent:      agent,
 		Confidence: 1,
 		Source:     agent + "-hook",
+		Metadata:   map[string]string{"hookEvent": strings.ToLower(input.HookEventName)},
 	}
-	switch input.HookEventName {
-	case "PreInvocation":
+	eventLogPath := input.TranscriptPath
+	if input.RolloutPath != "" {
+		eventLogPath = input.RolloutPath
+	}
+	if eventLogPath != "" {
+		event.Metadata["eventLogPath"] = eventLogPath
+		if info, err := os.Stat(eventLogPath); err == nil {
+			event.Metadata["eventLogOffset"] = strconv.FormatInt(info.Size(), 10)
+		}
+	}
+	switch strings.ToLower(input.HookEventName) {
+	case "preinvocation":
 		event.State, event.Summary = ipc.StateRunning, "Running"
-	case "SessionStart":
+	case "sessionstart":
 		event.State, event.Summary = ipc.StateIdle, "Ready"
-	case "UserPromptSubmit":
+	case "userpromptsubmit":
 		event.State, event.Summary = ipc.StateRunning, "Running"
-	case "PreToolUse":
+	case "pretooluse":
 		event.Tool = input.ToolName
 		if input.ToolName == "AskUserQuestion" || input.ToolName == "request_user_input" {
 			event.State, event.Summary = ipc.StateInputRequired, "Input required"
 		} else {
 			event.State, event.Summary = ipc.StateExecutingTool, input.ToolName
 		}
-	case "PermissionRequest":
+	case "permissionrequest":
 		event.State, event.Summary, event.Tool = ipc.StatePermissionRequired, "Permission required", input.ToolName
-	case "PostToolUse", "PostToolUseFailure":
+	case "posttooluse", "posttoolusefailure":
 		event.State, event.Summary, event.Tool = ipc.StateRunning, "Running", input.ToolName
-	case "Stop":
+	case "postinvocation":
+		event.State, event.Summary = ipc.StateIdle, "Turn complete"
+	case "stop":
 		if agent == "agy" && (input.Error != "" || input.TerminationReason == "error") {
 			event.State, event.Summary = ipc.StateFailed, "Turn failed"
 		} else {
 			event.State, event.Summary = ipc.StateIdle, "Turn complete"
 		}
-	case "StopFailure":
+	case "stopfailure":
 		event.State, event.Summary = ipc.StateFailed, "Turn failed"
-	case "SessionEnd":
+	case "sessionend":
 		event.State, event.Summary = ipc.StateCompleted, "Session ended"
-	case "Notification":
+	case "notification":
 		switch input.NotificationType {
 		case "permission_prompt":
 			event.State, event.Summary = ipc.StatePermissionRequired, "Permission required"
@@ -146,12 +162,31 @@ func relayHook(agent, eventName string, input io.Reader, client *http.Client) st
 	if payload.ToolName == "" {
 		payload.ToolName = payload.ToolCall.Name
 	}
+	if agent == "codex" && payload.RolloutPath == "" {
+		payload.RolloutPath = findCodexRollout(payload.SessionID)
+	}
 	if event, ok := hookEvent(agent, payload); ok {
 		// Hook processes are short-lived. A zero PID prevents the daemon from
 		// treating their sessions as orphaned as soon as the hook exits.
 		postEvent(client, event, 0)
 	}
 	return response
+}
+
+func findCodexRollout(sessionID string) string {
+	root := os.Getenv("CODEX_HOME")
+	if root == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		root = filepath.Join(home, ".codex")
+	}
+	matches, _ := filepath.Glob(filepath.Join(root, "sessions", "*", "*", "*", "*"+sessionID+"*.jsonl"))
+	if len(matches) == 0 {
+		return ""
+	}
+	return matches[0]
 }
 
 func hookResponse(agent, eventName string) string {
@@ -286,12 +321,12 @@ func agyPluginFiles(executable string) ([]byte, []byte, error) {
 	}
 	hooks := map[string]any{
 		"agentwatch": map[string]any{
-			"PreInvocation": []any{handler("PreInvocation")},
+			"PreInvocation":  []any{handler("PreInvocation")},
+			"PostInvocation": []any{handler("PostInvocation")},
 			"PostToolUse": []any{map[string]any{
 				"matcher": "*",
 				"hooks":   []any{handler("PostToolUse")},
 			}},
-			"Stop": []any{handler("Stop")},
 		},
 	}
 	manifestJSON, err := json.MarshalIndent(manifest, "", "  ")
@@ -333,7 +368,16 @@ func installAgyHooks(executable, home string) error {
 		if sameJSONFile(filepath.Join(target, "plugin.json"), manifest) && sameJSONFile(filepath.Join(target, "hooks.json"), hooks) {
 			return nil
 		}
-		return fmt.Errorf("refusing to replace existing plugin at %s", target)
+		var installedManifest map[string]any
+		data, err := os.ReadFile(filepath.Join(target, "plugin.json"))
+		if err != nil || json.Unmarshal(data, &installedManifest) != nil || installedManifest["name"] != "agentwatch" {
+			return fmt.Errorf("refusing to replace existing plugin at %s", target)
+		}
+		output, err := exec.Command(agy, "plugin", "uninstall", "agentwatch").CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("agy plugin uninstall: %s", strings.TrimSpace(string(output)))
+		}
+		break
 	}
 	temp, err := os.MkdirTemp("", "agentwatch-agy-plugin-*")
 	if err != nil {
@@ -483,6 +527,7 @@ type ParserWriter struct {
 	codexTitle        string
 	codexTitleChanged bool
 	claudeBusySeen    bool
+	cancelled         bool
 	terminal          *terminal.Model
 	recentInput       []inputRecord
 }
@@ -544,6 +589,12 @@ func (pw *ParserWriter) Write(p []byte) (n int, err error) {
 }
 
 func (pw *ParserWriter) classifyLocked() ipc.AgentState {
+	// Terminal redraws can retain a busy spinner after the user interrupts a
+	// turn. Keep the session idle until the next submitted prompt.
+	if pw.cancelled {
+		return ipc.StateIdle
+	}
+
 	var screen string
 	if pw.terminal != nil {
 		screen = strings.ToLower(strings.Join(pw.terminal.Snapshot().Lines, "\n"))
@@ -1077,20 +1128,7 @@ func main() {
 				forwardedInput, userInput := normalizeFocusInput(buf[:n])
 				if len(userInput) > 0 {
 					pw.mu.Lock()
-					hasEnter := false
-					for _, inputByte := range userInput {
-						if inputByte == '\n' || inputByte == '\r' {
-							hasEnter = true
-							break
-						}
-					}
-					if hasEnter {
-						pw.lastInputTime = time.Time{}
-					} else {
-						pw.lastInputTime = time.Now()
-					}
-					pw.recordInputLocked(userInput)
-					pw.setStateLocked(pw.classifyLocked(), "input-observation")
+					pw.observeInputLocked(userInput)
 					pw.mu.Unlock()
 				}
 
@@ -1158,6 +1196,27 @@ func (pw *ParserWriter) recordInputLocked(data []byte) {
 	if len(pw.recentInput) > 16 {
 		pw.recentInput = pw.recentInput[len(pw.recentInput)-16:]
 	}
+}
+
+func (pw *ParserWriter) observeInputLocked(data []byte) {
+	hasEnter := bytes.ContainsAny(data, "\r\n")
+	if hasEnter {
+		pw.lastInputTime = time.Time{}
+		pw.cancelled = false
+	} else {
+		pw.lastInputTime = time.Now()
+	}
+	pw.recordInputLocked(data)
+	if isCancellationInput(data) {
+		pw.cancelled = true
+		pw.setStateLocked(ipc.StateIdle, "user-cancelled")
+		return
+	}
+	pw.setStateLocked(pw.classifyLocked(), "input-observation")
+}
+
+func isCancellationInput(data []byte) bool {
+	return bytes.Contains(data, []byte{3}) || bytes.Equal(data, []byte{27})
 }
 
 func isCodexInteractive(agentName string, args []string) bool {

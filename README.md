@@ -222,6 +222,12 @@ an external AgentWatch API. Hooks forward only normalized lifecycle metadata,
 such as session ID, state, and tool name. Prompt text, tool arguments, responses,
 and transcript contents are ignored.
 
+Because Codex and Claude do not emit a hook when the user interrupts a turn, the
+daemon watches only newly appended records in their local session logs while a
+turn is active. It checks for Codex's structured `turn_aborted` event and
+Claude's interruption marker. Record contents are not retained, exposed through
+the API, or transmitted elsewhere.
+
 The fallback wrapper temporarily examines a small recent-output buffer and
 terminal-screen model in memory to classify activity. It records only
 short-lived input categories such as `text`, `enter`, or `escape`, not the
@@ -236,6 +242,7 @@ The terminal application may independently retain visible content in its scrollb
 ```mermaid
 graph TD
     A["Codex, Claude, Antigravity, and OpenCode hooks"] -- "structured lifecycle events" --> B["Local Daemon (agentwatchd)"]
+    F["Codex and Claude local session logs"] -- "cancellation records" --> B
     E["CLI Wrapper (aw fallback)"] -- "state events" --> B
     C["macOS App (AgentWatch)"] -- "local status stream" --> B
     C -- "renders" --> D["Notch and Menu Bar"]
