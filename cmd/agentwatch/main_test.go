@@ -23,6 +23,7 @@ func TestHookEventMapping(t *testing.T) {
 		{name: "tool", input: hookInput{SessionID: "one", HookEventName: "PreToolUse", ToolName: "Bash"}, state: ipc.StateExecutingTool, ok: true},
 		{name: "question", input: hookInput{SessionID: "one", HookEventName: "PreToolUse", ToolName: "AskUserQuestion"}, state: ipc.StateInputRequired, ok: true},
 		{name: "permission", input: hookInput{SessionID: "one", HookEventName: "PermissionRequest"}, state: ipc.StatePermissionRequired, ok: true},
+		{name: "post invocation", input: hookInput{SessionID: "one", HookEventName: "PostInvocation"}, state: ipc.StateIdle, ok: true},
 		{name: "idle notification", input: hookInput{SessionID: "one", HookEventName: "Notification", NotificationType: "idle_prompt"}, state: ipc.StateIdle, ok: true},
 		{name: "input notification", input: hookInput{SessionID: "one", HookEventName: "Notification", NotificationType: "agent_needs_input"}, state: ipc.StateInputRequired, ok: true},
 		{name: "stop", input: hookInput{SessionID: "one", HookEventName: "Stop"}, state: ipc.StateIdle, ok: true},
@@ -39,6 +40,44 @@ func TestHookEventMapping(t *testing.T) {
 				t.Fatalf("event = %#v", event)
 			}
 		})
+	}
+}
+
+func TestCodexLowercaseStopHookClearsRunningState(t *testing.T) {
+	event, ok := hookEvent("codex", hookInput{SessionID: "one", HookEventName: "stop"})
+	if !ok || event.State != ipc.StateIdle {
+		t.Fatalf("hookEvent() = (%q, %v), want (%q, true)", event.State, ok, ipc.StateIdle)
+	}
+}
+
+func TestHookEventIncludesEventLogMetadata(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	if err := os.WriteFile(path, []byte("existing\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	event, ok := hookEvent("claude", hookInput{
+		SessionID:      "one",
+		HookEventName:  "UserPromptSubmit",
+		TranscriptPath: path,
+	})
+	if !ok || event.Metadata["hookEvent"] != "userpromptsubmit" || event.Metadata["eventLogPath"] != path || event.Metadata["eventLogOffset"] != "9" {
+		t.Fatalf("event metadata = %#v", event.Metadata)
+	}
+}
+
+func TestFindCodexRollout(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CODEX_HOME", root)
+	dir := filepath.Join(root, "sessions", "2026", "08", "06")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "rollout-2026-08-06-session-one.jsonl")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := findCodexRollout("session-one"); got != path {
+		t.Fatalf("findCodexRollout() = %q, want %q", got, path)
 	}
 }
 
@@ -73,10 +112,13 @@ func TestAgyPluginIsObservationOnly(t *testing.T) {
 	if !json.Valid(manifest) || !json.Valid(hooks) {
 		t.Fatal("invalid plugin JSON")
 	}
-	for _, event := range []string{"PreInvocation", "PostToolUse", "Stop"} {
+	for _, event := range []string{"PreInvocation", "PostToolUse", "PostInvocation"} {
 		if !bytes.Contains(hooks, []byte(event)) {
 			t.Fatalf("missing %s", event)
 		}
+	}
+	if bytes.Contains(hooks, []byte(`"Stop"`)) {
+		t.Fatal("agy plugin must use PostInvocation for end-of-turn state")
 	}
 	if bytes.Contains(hooks, []byte("PreToolUse")) {
 		t.Fatal("agy plugin must never participate in tool permission decisions")
@@ -249,6 +291,34 @@ func TestClaudeInterruptIndicatorKeepsRunning(t *testing.T) {
 	pw := &ParserWriter{AgentName: "claude", terminal: m, outputBuffer: []byte(output)}
 	if got := pw.classifyLocked(); got != ipc.StateRunning {
 		t.Fatalf("classifyLocked() = %q, want %q", got, ipc.StateRunning)
+	}
+}
+
+func TestCancelInputClearsStaleRunningState(t *testing.T) {
+	pw := &ParserWriter{
+		AgentName:    "claude",
+		lastState:    ipc.StateRunning,
+		outputBuffer: []byte("✻ Working… · esc to interrupt"),
+		deliver:      func(ipc.AgentEvent) {},
+	}
+
+	pw.observeInputLocked([]byte{27})
+	if pw.lastState != ipc.StateIdle {
+		t.Fatalf("state = %q after escape, want %q", pw.lastState, ipc.StateIdle)
+	}
+	if !pw.cancelled {
+		t.Fatal("escape must keep stale terminal output from reactivating the session")
+	}
+	if isCancellationInput([]byte{'\x1b', '[', 'A'}) {
+		t.Fatal("arrow keys must not be treated as cancellation input")
+	}
+	if got := pw.classifyLocked(); got != ipc.StateIdle {
+		t.Fatalf("classifyLocked() = %q after cancellation, want %q", got, ipc.StateIdle)
+	}
+
+	pw.observeInputLocked([]byte{'\r'})
+	if pw.cancelled || pw.lastState != ipc.StateRunning {
+		t.Fatalf("state = %q after submitting a new prompt, want running", pw.lastState)
 	}
 }
 

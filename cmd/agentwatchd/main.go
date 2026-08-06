@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -28,10 +30,16 @@ type Daemon struct {
 	history      []ipc.AgentEvent
 	nextSequence uint64
 	subscribers  map[chan ipc.AgentEvent]struct{}
+	watchers     map[string]chan struct{}
 }
 
 func NewDaemon() *Daemon {
-	return &Daemon{sessions: make(map[string]ipc.AgentEvent), legacy: make(map[string]ipc.Event), subscribers: make(map[chan ipc.AgentEvent]struct{})}
+	return &Daemon{
+		sessions:    make(map[string]ipc.AgentEvent),
+		legacy:      make(map[string]ipc.Event),
+		subscribers: make(map[chan ipc.AgentEvent]struct{}),
+		watchers:    make(map[string]chan struct{}),
+	}
 }
 
 func (d *Daemon) publish(event ipc.AgentEvent) {
@@ -61,6 +69,157 @@ func (d *Daemon) publish(event ipc.AgentEvent) {
 		}
 	}
 	d.mu.Unlock()
+	d.updateWatcher(event)
+}
+
+func (d *Daemon) updateWatcher(event ipc.AgentEvent) {
+	hookEvent := event.Metadata["hookEvent"]
+	path := event.Metadata["eventLogPath"]
+	shouldStart := event.State == ipc.StateRunning && hookEvent == "userpromptsubmit" && path != "" && (event.Agent == "codex" || event.Agent == "claude")
+	terminal := event.State == ipc.StateIdle || event.State == ipc.StateCompleted || event.State == ipc.StateFailed || event.State == ipc.StateOrphaned
+	if !shouldStart && !terminal {
+		return
+	}
+
+	d.mu.Lock()
+	if previous := d.watchers[event.SessionID]; previous != nil {
+		close(previous)
+		delete(d.watchers, event.SessionID)
+	}
+	if !shouldStart {
+		d.mu.Unlock()
+		return
+	}
+	cancel := make(chan struct{})
+	d.watchers[event.SessionID] = cancel
+	d.mu.Unlock()
+
+	offset, _ := strconv.ParseInt(event.Metadata["eventLogOffset"], 10, 64)
+	go d.watchEventLog(event.SessionID, event.Agent, path, offset, cancel)
+}
+
+func (d *Daemon) watchEventLog(sessionID, agent, path string, offset int64, cancel chan struct{}) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	var pending []byte
+	for {
+		select {
+		case <-cancel:
+			return
+		case <-ticker.C:
+		}
+
+		file, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		info, err := file.Stat()
+		if err != nil {
+			file.Close()
+			continue
+		}
+		if info.Size() < offset {
+			offset = 0
+			pending = nil
+		}
+		if _, err := file.Seek(offset, io.SeekStart); err != nil {
+			file.Close()
+			continue
+		}
+		data, err := io.ReadAll(file)
+		file.Close()
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		offset += int64(len(data))
+		pending = append(pending, data...)
+		for {
+			newline := bytes.IndexByte(pending, '\n')
+			if newline < 0 {
+				break
+			}
+			line := pending[:newline]
+			pending = pending[newline+1:]
+			if eventLogLineCancelled(agent, line) {
+				d.publishCancellation(sessionID, agent, cancel)
+				return
+			}
+		}
+		// Claude may leave its newest JSONL record without a trailing newline
+		// until another event arrives. A partial record fails JSON decoding and
+		// will be retried after the next append.
+		if len(pending) > 0 && eventLogLineCancelled(agent, pending) {
+			d.publishCancellation(sessionID, agent, cancel)
+			return
+		}
+	}
+}
+
+func (d *Daemon) publishCancellation(sessionID, agent string, cancel chan struct{}) {
+	d.mu.Lock()
+	if d.watchers[sessionID] != cancel {
+		d.mu.Unlock()
+		return
+	}
+	current := d.sessions[sessionID]
+	delete(d.watchers, sessionID)
+	d.mu.Unlock()
+	if !isActiveState(current.State) {
+		return
+	}
+	d.publish(ipc.AgentEvent{
+		SessionID:  sessionID,
+		Agent:      agent,
+		State:      ipc.StateIdle,
+		Confidence: 1,
+		Summary:    "Turn cancelled",
+		Source:     agent + "-event-log",
+	})
+}
+
+func isActiveState(state ipc.AgentState) bool {
+	switch state {
+	case ipc.StateStarting, ipc.StateRunning, ipc.StateExecutingTool, ipc.StatePermissionRequired, ipc.StateInputRequired, ipc.StatePermissionResolving:
+		return true
+	default:
+		return false
+	}
+}
+
+func eventLogLineCancelled(agent string, line []byte) bool {
+	var record map[string]any
+	if json.Unmarshal(line, &record) != nil {
+		return false
+	}
+	if agent == "codex" {
+		payload, _ := record["payload"].(map[string]any)
+		return record["type"] == "event_msg" && payload["type"] == "turn_aborted" && payload["reason"] == "interrupted"
+	}
+	if agent == "claude" && record["type"] == "user" {
+		message, _ := record["message"].(map[string]any)
+		return containsClaudeInterrupt(message["content"])
+	}
+	return false
+}
+
+func containsClaudeInterrupt(value any) bool {
+	switch value := value.(type) {
+	case string:
+		return value == "[Request interrupted by user]" || value == "[Request interrupted by user for tool use]"
+	case []any:
+		for _, item := range value {
+			if containsClaudeInterrupt(item) {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, item := range value {
+			if containsClaudeInterrupt(item) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (d *Daemon) handleEvent(w http.ResponseWriter, r *http.Request) {
