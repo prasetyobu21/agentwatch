@@ -25,6 +25,9 @@ const (
 
 type Daemon struct {
 	mu           sync.Mutex
+	usageMu      sync.RWMutex
+	usageRefresh sync.Mutex
+	usageCache   UsageSnapshot
 	sessions     map[string]ipc.AgentEvent
 	legacy       map[string]ipc.Event
 	history      []ipc.AgentEvent
@@ -398,6 +401,7 @@ func main() {
 	mux.HandleFunc("/v1/event", d.handleV1Event)
 	mux.HandleFunc("/v1/status", d.handleV1Status)
 	mux.HandleFunc("/v1/events", d.handleEvents)
+	mux.HandleFunc("/v1/usage", d.handleUsage)
 	listener, err := net.Listen("tcp", ipc.ServerAddress)
 	if err != nil {
 		log.Fatalf("Failed to listen on TCP %s: %v", ipc.ServerAddress, err)
