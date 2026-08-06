@@ -6,9 +6,6 @@ import Combine
 @main
 struct AgentWatchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    
-    @State private var testDuration: Double = 5.0
-    @State private var testAgentCount: Int = 1
 
     var body: some Scene {
         MenuBarExtra("AgentWatch", systemImage: (appDelegate.daemonClient.globalStatus == "Running" || appDelegate.daemonClient.globalStatus == "Initializing") ? "bolt.fill" : "eye") {
@@ -54,39 +51,23 @@ struct AgentWatchApp: App {
                 
                 Divider()
 
+                UsageSection(client: appDelegate.daemonClient)
+
+                Divider()
+
                 SleepControls(manager: appDelegate.sleepManager)
 
                 Divider()
-                
-                Text("Prototype Controls")
-                    .font(.subheadline)
-                    .foregroundColor(.gray)
-                
-                VStack(alignment: .leading) {
-                    Text("Duration: \(Int(testDuration)) seconds")
-                    Slider(value: $testDuration, in: 1...30, step: 1)
-                }
-                
-                HStack {
-                    Text("Concurrent Agents: \(testAgentCount)")
-                    Spacer()
-                    Stepper("", value: $testAgentCount, in: 1...10)
-                }
-                
-                Button("Trigger Test") {
-                    appDelegate.triggerTest(agents: testAgentCount, duration: Int(testDuration))
-                }
-                .buttonStyle(.bordered)
-                .padding(.top, 4)
-                
-                Divider()
-                
+
                 Button("Quit") {
                     NSApplication.shared.terminate(nil)
                 }
             }
             .padding()
-            .frame(width: 280)
+            .frame(width: 300)
+            .onAppear {
+                appDelegate.daemonClient.fetchUsage()
+            }
         }
         .menuBarExtraStyle(.window)
     }
@@ -102,6 +83,108 @@ struct AgentWatchApp: App {
         case "orphaned": return .gray
         default: return .primary
         }
+    }
+}
+
+struct UsageSection: View {
+    @ObservedObject var client: DaemonClient
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Usage")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if client.isLoadingUsage {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Button {
+                    client.fetchUsage(force: true)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.plain)
+                .disabled(client.isLoadingUsage)
+                .help("Refresh usage")
+            }
+
+            if let error = client.usageError, client.usageProviders.isEmpty {
+                Text(error)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else if client.usageProviders.isEmpty && client.isLoadingUsage {
+                Text("Loading account limits...")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            ForEach(client.usageProviders) { provider in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(provider.provider)
+                        .font(.system(size: 12, weight: .semibold))
+
+                    if let error = provider.error, provider.windows?.isEmpty != false {
+                        Text(error)
+                            .font(.system(size: 10))
+                            .foregroundColor(.secondary)
+                    }
+
+                    ForEach(provider.windows ?? []) { window in
+                        usageRow(window, provider: provider.provider)
+                    }
+
+                    if provider.stale == true {
+                        Text("Refresh failed; showing cached data")
+                            .font(.system(size: 9))
+                            .foregroundColor(.orange)
+                    }
+
+                    if let message = provider.message, !message.isEmpty {
+                        Text(message)
+                            .font(.system(size: 9))
+                            .foregroundColor(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private func usageRow(_ window: UsageWindow, provider: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(window.label)
+                    .font(.system(size: 10, weight: .medium))
+                Spacer()
+                Text(percentText(window.usedPercent))
+                    .font(.system(size: 10, design: .monospaced))
+            }
+            ProgressView(value: min(max(window.usedPercent, 0), 100), total: 100)
+                .tint(provider == "Claude" ? .orange : .blue)
+            if let reset = resetLabel(window) {
+                Text(reset)
+                    .font(.system(size: 9))
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+
+    private func percentText(_ percent: Double) -> String {
+        if percent.rounded() == percent {
+            return "\(Int(percent))% used"
+        }
+        return String(format: "%.1f%% used", percent)
+    }
+
+    private func resetLabel(_ window: UsageWindow) -> String? {
+        if let resetText = window.resetText, !resetText.isEmpty {
+            return "Resets \(resetText)"
+        }
+        guard let resetsAt = window.resetsAt, resetsAt > 0 else { return nil }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMM d 'at' h:mm a"
+        return "Resets \(formatter.string(from: Date(timeIntervalSince1970: TimeInterval(resetsAt))))"
     }
 }
 
@@ -178,34 +261,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     
-    func triggerTest(agents: Int, duration: Int) {
-        for i in 1...agents {
-            let sessionID = "test-agent-\(i)-\(UUID().uuidString.prefix(4))"
-            let agentName = "Test Agent \(i)"
-            
-            sendMockEvent(sessionID: sessionID, agentName: agentName, status: "Running")
-            
-            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(duration)) {
-                self.sendMockEvent(sessionID: sessionID, agentName: agentName, status: "Finished")
-            }
-        }
-    }
-    
-    private func sendMockEvent(sessionID: String, agentName: String, status: String) {
-        guard let url = URL(string: "http://127.0.0.1:8765/event") else { return }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let payload: [String: Any] = [
-            "session_id": sessionID,
-            "agent_name": agentName,
-            "status": status,
-            "message": status == "Finished" ? "Completed test" : "Test running..."
-        ]
-        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-        URLSession.shared.dataTask(with: request).resume()
-    }
-
     private func updateNotchWindows() {
         let selectedScreens = displayManager.selectedScreens
         let selectedIDs = Set(selectedScreens.map(\.id))

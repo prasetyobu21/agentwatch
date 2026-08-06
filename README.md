@@ -146,6 +146,19 @@ Interactive Codex sessions automatically use inline display mode so AgentWatch c
 - **Green checkmark:** A task has completed.
 - **Menu-bar dropdown:** Displays individual sessions and their current states.
 
+### Usage limits
+
+The menu-bar dropdown displays the available account-limit windows for Claude
+Code and Codex, including utilization and reset times. AgentWatch queries Claude
+through its headless `/usage` command and Codex through the local app-server
+rate-limit API. Results are cached for 15 minutes; use the refresh button to
+request a new snapshot.
+
+Usage checks run the already-installed CLIs with their existing authentication.
+AgentWatch does not read, copy, or store provider credentials. The checks run
+from a dedicated AgentWatch cache directory, and Claude runs in safe mode so
+usage refreshes do not load project plugins, hooks, or MCP servers.
+
 Quit AgentWatch from its menu-bar dropdown when you no longer need it. Quitting the app also stops the daemon it started.
 
 ## Update an early-access installation

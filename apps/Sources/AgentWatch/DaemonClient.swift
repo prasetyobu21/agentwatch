@@ -35,9 +35,35 @@ struct AgentSession: Codable, Identifiable, Equatable {
     }
 }
 
+struct UsageWindow: Codable, Identifiable, Equatable {
+    var id: String { "\(label)-\(windowMinutes ?? 0)-\(resetsAt ?? 0)-\(resetText ?? "")" }
+    let label: String
+    let usedPercent: Double
+    let resetsAt: Int64?
+    let resetText: String?
+    let windowMinutes: Int?
+}
+
+struct ProviderUsage: Codable, Identifiable, Equatable {
+    var id: String { provider }
+    let provider: String
+    let windows: [UsageWindow]?
+    let message: String?
+    let error: String?
+    let stale: Bool?
+    let updatedAt: String
+}
+
+private struct UsageSnapshot: Codable {
+    let providers: [ProviderUsage]
+}
+
 final class DaemonClient: NSObject, ObservableObject, URLSessionDataDelegate {
     @Published var sessions: [String: AgentSession] = [:]
     @Published var globalStatus: String = "Idle"
+    @Published var usageProviders: [ProviderUsage] = []
+    @Published var isLoadingUsage = false
+    @Published var usageError: String?
 
     private var fallbackTimer: AnyCancellable?
     private var streamSession: URLSession?
@@ -45,6 +71,7 @@ final class DaemonClient: NSObject, ObservableObject, URLSessionDataDelegate {
     private var streamBuffer = ""
     private var reconnectWork: DispatchWorkItem?
     private var lastEventID: UInt64 = 0
+    private var lastUsageFetch: Date?
 
     override init() {
         super.init()
@@ -99,6 +126,36 @@ final class DaemonClient: NSObject, ObservableObject, URLSessionDataDelegate {
                     self.lastEventID = max(self.lastEventID, session.sequence)
                 }
                 self.updateGlobalStatus()
+            }
+        }.resume()
+    }
+
+    func fetchUsage(force: Bool = false) {
+        if !force, let lastUsageFetch, Date().timeIntervalSince(lastUsageFetch) < 15 * 60 {
+            return
+        }
+        guard !isLoadingUsage, let url = URL(string: "http://127.0.0.1:8765/v1/usage") else { return }
+        isLoadingUsage = true
+        usageError = nil
+        var request = URLRequest(url: url)
+        request.setValue(force ? "force" : "1", forHTTPHeaderField: "X-AgentWatch-Refresh")
+        URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
+            guard let self else { return }
+            let snapshot = data.flatMap { try? JSONDecoder().decode(UsageSnapshot.self, from: $0) }
+            DispatchQueue.main.async {
+                self.isLoadingUsage = false
+                guard error == nil, let snapshot else {
+                    self.usageError = "Usage status unavailable"
+                    return
+                }
+                self.usageProviders = snapshot.providers
+                let hasTransientError = snapshot.providers.contains {
+                    guard let error = $0.error else { return false }
+                    return !error.contains("was not found")
+                }
+                if !snapshot.providers.isEmpty && !hasTransientError {
+                    self.lastUsageFetch = Date()
+                }
             }
         }.resume()
     }
