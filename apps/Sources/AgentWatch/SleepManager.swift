@@ -1,15 +1,21 @@
 import AppKit
+import CoreBluetooth
+import IOBluetooth
 import IOKit
 import IOKit.ps
 import SwiftUI
 
-final class SleepManager: ObservableObject {
+@_silgen_name("IOBluetoothPreferenceSetControllerPowerState")
+private func setBluetoothPowerState(_ state: Int32)
+
+final class SleepManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     static let lowBatteryCutoff = 20
 
     @Published private(set) var isEnabled: Bool
     @Published private(set) var isPreventingSleep = false
     @Published private(set) var message: String?
     @Published private(set) var activeCount = 0
+    @Published private(set) var turnsOffBluetoothOnSleep: Bool
 
     private static let enabledKey = "keepAwakeWhileAgentsRun"
     private static let ownsSettingKey = "ownsDisabledSleepSetting"
@@ -18,16 +24,39 @@ final class SleepManager: ObservableObject {
     private static let sudoersPath = "/private/etc/sudoers.d/agentwatch_sleep"
     private var watchdog: Process?
     private var batteryTimer: Timer?
+    private var bluetoothSleepObserver: NSObjectProtocol?
+    private var bluetoothPermissionManager: CBCentralManager?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         isEnabled = defaults.bool(forKey: Self.enabledKey)
+        turnsOffBluetoothOnSleep = defaults.bool(forKey: Self.turnsOffBluetoothOnSleepKey)
+        super.init()
+        bluetoothSleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard self?.turnsOffBluetoothOnSleep == true else { return }
+            guard CBManager.authorization == .allowedAlways else { return }
+            setBluetoothPowerState(0)
+        }
+        if turnsOffBluetoothOnSleep {
+            setTurnsOffBluetoothOnSleep(true)
+        }
         if defaults.bool(forKey: Self.ownsSettingKey) {
             restoreNormalSleep()
         }
     }
 
+    deinit {
+        if let bluetoothSleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(bluetoothSleepObserver)
+        }
+    }
+
     private let defaults: UserDefaults
+    private static let turnsOffBluetoothOnSleepKey = "turnOffBluetoothOnSleep"
     var canRestore: Bool { isPreventingSleep || defaults.bool(forKey: Self.ownsSettingKey) }
 
     static func shouldPreventSleep(enabled: Bool, activeCount: Int) -> Bool {
@@ -62,6 +91,29 @@ final class SleepManager: ObservableObject {
     func update(activeCount: Int) {
         self.activeCount = activeCount
         reconcile()
+    }
+
+    func setTurnsOffBluetoothOnSleep(_ enabled: Bool) {
+        message = nil
+        if enabled && (CBManager.authorization == .denied || CBManager.authorization == .restricted) {
+            message = "Allow AgentWatch in System Settings → Privacy & Security → Bluetooth, then enable this option again."
+            turnsOffBluetoothOnSleep = false
+            defaults.set(false, forKey: Self.turnsOffBluetoothOnSleepKey)
+            return
+        }
+        turnsOffBluetoothOnSleep = enabled
+        defaults.set(enabled, forKey: Self.turnsOffBluetoothOnSleepKey)
+        if enabled && CBManager.authorization == .notDetermined {
+            bluetoothPermissionManager = CBCentralManager(delegate: self, queue: .main, options: [
+                CBCentralManagerOptionShowPowerAlertKey: false
+            ])
+        }
+    }
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        if turnsOffBluetoothOnSleep && central.state == .unauthorized {
+            setTurnsOffBluetoothOnSleep(true)
+        }
     }
 
     func restoreNormalSleep() {
@@ -217,6 +269,13 @@ struct SleepControls: View {
                     if enabled { showingWarning = true } else { manager.setEnabled(false) }
                 }
             ))
+
+            Toggle("Turn off Bluetooth when Mac sleeps", isOn: Binding(
+                get: { manager.turnsOffBluetoothOnSleep },
+                set: { manager.setTurnsOffBluetoothOnSleep($0) }
+            ))
+            .toggleStyle(.checkbox)
+            .help("Requires Bluetooth permission and AgentWatch to remain running in the menu bar.")
 
             if showingWarning {
                 Text("The Mac may stay awake with its lid closed. Keep it ventilated and do not place it in a bag while agents are running.")

@@ -39,6 +39,8 @@ cat <<EOF > "$APP_DIR/Contents/Info.plist"
     <string>13.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>AgentWatch needs Bluetooth access to turn Bluetooth off when your Mac sleeps, if you enable this option.</string>
 </dict>
 </plist>
 EOF

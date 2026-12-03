@@ -161,6 +161,8 @@ usage refreshes do not load project plugins, hooks, or MCP servers.
 
 Quit AgentWatch from its menu-bar dropdown when you no longer need it. Quitting the app also stops the daemon it started.
 
+Enable **Turn off Bluetooth when Mac sleeps** in the menu-bar dropdown to switch Bluetooth off before sleep. Allow Bluetooth access when macOS asks. AgentWatch must remain running; closing the dropdown is fine, but quitting the app stops sleep handling. Bluetooth stays off after waking until you turn it on again.
+
 ## Update an early-access installation
 
 Quit the currently running AgentWatch app from its menu-bar dropdown. Then, from the cloned repository:

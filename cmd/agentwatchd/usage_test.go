@@ -43,7 +43,7 @@ func TestParseCodexUsage(t *testing.T) {
 	if err != nil || len(windows) != 2 {
 		t.Fatalf("parseCodexUsage() = (%#v, %v)", windows, err)
 	}
-	if windows[0].Label != "Current session" || windows[0].UsedPercent != 24 || windows[0].ResetsAt != 1786000000 {
+	if windows[0].Label != "5-hour limit" || windows[0].UsedPercent != 24 || windows[0].ResetsAt != 1786000000 {
 		t.Fatalf("primary window = %#v", windows[0])
 	}
 	if windows[1].Label != "Current week" || windows[1].WindowMinutes != 10080 {

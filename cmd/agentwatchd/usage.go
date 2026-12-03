@@ -295,7 +295,7 @@ func waitForRPCResult(scanner *bufio.Scanner, id string) (json.RawMessage, error
 func codexWindowLabel(minutes int) string {
 	switch minutes {
 	case 300:
-		return "Current session"
+		return "5-hour limit"
 	case 10080:
 		return "Current week"
 	case 0:
