@@ -105,7 +105,7 @@ The command installs these integrations:
 - Claude: `~/.claude/settings.json`
 - Antigravity: an isolated `agentwatch` plugin through `agy plugin install`
 - OpenCode: automatic on OpenCode v2, where the daemon reads the local event stream and installs no plugin; OpenCode v1 still uses `~/.config/opencode/plugins/agentwatch.ts`
-- Hermes: an `agentwatch` plugin in the active Hermes profile, enabled through `hermes plugins enable`
+- Hermes: an `agentwatch` plugin in every Hermes profile — the default home and each named profile (agent) under `~/.hermes/profiles/` — enabled through `hermes plugins enable`
 
 Existing Codex and Claude settings are preserved. Before changing one of their
 existing files, AgentWatch creates an adjacent `.agentwatch.bak` once. The
@@ -114,10 +114,12 @@ change tool permissions. All hooks quietly continue if AgentWatch is not running
 
 Start a new agent session after installing. If Codex asks you to review the new
 commands, open `/hooks` and trust the AgentWatch entries.
-For Hermes, start a new CLI session or restart the local gateway if it is already
-running. To track another Hermes profile, select it before running the installer.
-Hermes may take longer to initialize a fresh profile. The Hermes process and
-AgentWatch daemon must run on the same Mac.
+For Hermes, the installer covers every existing profile (agent), so each agent's
+chats and threads report their progress. Run `aw hooks install hermes` again after
+creating a new Hermes profile. It asks the running gateway to reload plugins;
+restart the gateway only if it says no gateway answered. Hermes may take longer to
+initialize a fresh profile. The Hermes process and AgentWatch daemon must run on the
+same Mac.
 
 ## Use AgentWatch with an agent
 

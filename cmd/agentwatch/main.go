@@ -530,10 +530,13 @@ func runHooksCommand(args []string) error {
 			continue
 		}
 		if agent == "hermes" {
-			if err := installHermesPlugin(); err != nil {
+			profiles, err := installHermesPlugin()
+			if len(profiles) > 0 {
+				fmt.Printf("hermes hooks installed as the isolated agentwatch plugin for %d profile(s): %s\n", len(profiles), strings.Join(profiles, ", "))
+			}
+			if err != nil {
 				return fmt.Errorf("hermes: %w", err)
 			}
-			fmt.Println("hermes hooks installed as the isolated agentwatch plugin")
 			continue
 		}
 		path := filepath.Join(home, "."+agent, "hooks.json")
