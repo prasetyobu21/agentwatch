@@ -39,7 +39,10 @@ type UsageSnapshot struct {
 	UpdatedAt time.Time       `json:"updatedAt"`
 }
 
-var claudeUsageRow = regexp.MustCompile(`^(.+?):\s*([0-9]+(?:\.[0-9]+)?)% used\s*·\s*resets\s+(.+)$`)
+var (
+	claudeUsageRow   = regexp.MustCompile(`^(.+?):\s*([0-9]+(?:\.[0-9]+)?)%\s+used(?:\s*·\s*(.*))?$`)
+	claudeResetField = regexp.MustCompile(`(?i)^resets\s+(.+)$`)
+)
 
 func (d *Daemon) handleUsage(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -156,15 +159,29 @@ func parseClaudeUsage(result string) ([]UsageWindow, string) {
 		line = strings.TrimSpace(line)
 		matches := claudeUsageRow.FindStringSubmatch(line)
 		if len(matches) == 4 {
-			percent, _ := strconv.ParseFloat(matches[2], 64)
-			windows = append(windows, UsageWindow{Label: matches[1], UsedPercent: percent, ResetText: matches[3]})
-			continue
+			percent, err := strconv.ParseFloat(matches[2], 64)
+			if err == nil {
+				windows = append(windows, UsageWindow{Label: matches[1], UsedPercent: percent, ResetText: claudeResetText(matches[3])})
+				continue
+			}
 		}
 		if strings.HasPrefix(line, "+") && strings.Contains(strings.ToLower(line), "limit") {
 			messages = append(messages, line)
 		}
 	}
 	return windows, strings.Join(messages, "\n")
+}
+
+// claudeResetText pulls the reset time out of the fields after the percentage.
+// Claude can put extra fields before it (for example "day 6 of 7"), so look
+// for the "resets …" field instead of expecting it first.
+func claudeResetText(fields string) string {
+	for _, field := range strings.Split(fields, "·") {
+		if match := claudeResetField.FindStringSubmatch(strings.TrimSpace(field)); len(match) == 2 {
+			return strings.TrimSpace(match[1])
+		}
+	}
+	return ""
 }
 
 type codexRateLimitWindow struct {

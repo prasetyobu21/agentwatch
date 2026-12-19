@@ -14,7 +14,7 @@ func TestParseClaudeUsage(t *testing.T) {
 	text := `You are currently using your subscription to power your Claude Code usage
 
 Current session: 16% used · resets Aug 6 at 4:40pm (Asia/Jakarta)
-Current week (all models): 90% used · resets Aug 10 at 9am (Asia/Jakarta)
+Current week (all models): 90% used · day 6 of 7 · resets Aug 10 at 9am (Asia/Jakarta)
 Current week (Fable): 57% used · resets Aug 10 at 9am (Asia/Jakarta)
 +50% weekly limits promo through Aug 19`
 	windows, message := parseClaudeUsage(text)
@@ -23,6 +23,9 @@ Current week (Fable): 57% used · resets Aug 10 at 9am (Asia/Jakarta)
 	}
 	if windows[0].Label != "Current session" || windows[0].UsedPercent != 16 || windows[0].ResetText != "Aug 6 at 4:40pm (Asia/Jakarta)" {
 		t.Fatalf("session window = %#v", windows[0])
+	}
+	if windows[1].Label != "Current week (all models)" || windows[1].UsedPercent != 90 || windows[1].ResetText != "Aug 10 at 9am (Asia/Jakarta)" {
+		t.Fatalf("all-models window = %#v", windows[1])
 	}
 	if windows[2].Label != "Current week (Fable)" || windows[2].UsedPercent != 57 {
 		t.Fatalf("model window = %#v", windows[2])
