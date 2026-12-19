@@ -30,6 +30,9 @@ struct AgentSession: Codable, Identifiable, Equatable {
         }
     }
     var message: String? { summary }
+    var isSuccessfulCompletion: Bool {
+        state == "completed" || (state == "idle" && source != "legacy-event" && !source.hasSuffix("-unfinished"))
+    }
     var isActive: Bool {
         ["starting", "running", "executing_tool", "permission_resolving", "permission_required", "input_required"].contains(state)
     }

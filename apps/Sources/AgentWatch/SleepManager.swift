@@ -8,28 +8,56 @@ import SwiftUI
 @_silgen_name("IOBluetoothPreferenceSetControllerPowerState")
 private func setBluetoothPowerState(_ state: Int32)
 
+enum RemoteAwakeState: Equatable {
+    case off
+    case agentsActive
+    case idle(since: Date)
+
+    var isEnabled: Bool { self != .off }
+
+    func deadline(timeout: TimeInterval) -> Date? {
+        guard case let .idle(since) = self else { return nil }
+        return since.addingTimeInterval(timeout)
+    }
+
+    func updated(activeCount: Int, now: Date, timeout: TimeInterval) -> Self {
+        guard isEnabled else { return .off }
+        if let deadline = deadline(timeout: timeout), now >= deadline { return .off }
+        if activeCount > 0 { return .agentsActive }
+        if case .idle = self { return self }
+        return .idle(since: now)
+    }
+}
+
 final class SleepManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     static let lowBatteryCutoff = 20
+    static let idleTimeoutOptions = [15, 30, 60, 120, 240, 480]
 
     @Published private(set) var isEnabled: Bool
+    @Published private(set) var remoteAwakeState: RemoteAwakeState = .off
+    @Published private(set) var idleTimeoutMinutes: Int
     @Published private(set) var isPreventingSleep = false
     @Published private(set) var message: String?
     @Published private(set) var activeCount = 0
     @Published private(set) var turnsOffBluetoothOnSleep: Bool
 
     private static let enabledKey = "keepAwakeWhileAgentsRun"
+    private static let idleTimeoutKey = "remoteAwakeIdleTimeoutMinutes"
     private static let ownsSettingKey = "ownsDisabledSleepSetting"
     private static let authorizationVersionKey = "sleepAuthorizationVersion"
     private static let authorizationVersion = 2
     private static let sudoersPath = "/private/etc/sudoers.d/agentwatch_sleep"
     private var watchdog: Process?
     private var batteryTimer: Timer?
+    private var idleTimer: Timer?
     private var bluetoothSleepObserver: NSObjectProtocol?
     private var bluetoothPermissionManager: CBCentralManager?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         isEnabled = defaults.bool(forKey: Self.enabledKey)
+        let savedTimeout = defaults.integer(forKey: Self.idleTimeoutKey)
+        idleTimeoutMinutes = Self.idleTimeoutOptions.contains(savedTimeout) ? savedTimeout : 120
         turnsOffBluetoothOnSleep = defaults.bool(forKey: Self.turnsOffBluetoothOnSleepKey)
         super.init()
         bluetoothSleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -50,6 +78,7 @@ final class SleepManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     }
 
     deinit {
+        idleTimer?.invalidate()
         if let bluetoothSleepObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(bluetoothSleepObserver)
         }
@@ -57,7 +86,9 @@ final class SleepManager: NSObject, ObservableObject, CBCentralManagerDelegate {
 
     private let defaults: UserDefaults
     private static let turnsOffBluetoothOnSleepKey = "turnOffBluetoothOnSleep"
-    var canRestore: Bool { isPreventingSleep || defaults.bool(forKey: Self.ownsSettingKey) }
+    var canRestore: Bool { remoteAwakeState.isEnabled || isPreventingSleep || defaults.bool(forKey: Self.ownsSettingKey) }
+    var idleDeadline: Date? { remoteAwakeState.deadline(timeout: idleTimeout) }
+    private var idleTimeout: TimeInterval { TimeInterval(idleTimeoutMinutes) * 60 }
 
     static func shouldPreventSleep(enabled: Bool, activeCount: Int) -> Bool {
         enabled && activeCount > 0
@@ -79,13 +110,36 @@ final class SleepManager: NSObject, ObservableObject, CBCentralManagerDelegate {
 
     func setEnabled(_ enabled: Bool) {
         message = nil
-        if enabled && !installAuthorizationIfNeeded() {
+        if enabled && !isPreventingSleep && !installAuthorizationIfNeeded() {
             message = "Administrator authorization was not granted."
             return
         }
         isEnabled = enabled
         defaults.set(enabled, forKey: Self.enabledKey)
         reconcile()
+    }
+
+    func setRemoteAwakeEnabled(_ enabled: Bool) {
+        guard enabled != remoteAwakeState.isEnabled else { return }
+        message = nil
+        if enabled && !isPreventingSleep && !installAuthorizationIfNeeded() {
+            message = "Administrator authorization was not granted."
+            return
+        }
+        remoteAwakeState = enabled ? .agentsActive : .off
+        reconcile()
+    }
+
+    func setIdleTimeoutMinutes(_ minutes: Int) {
+        guard Self.idleTimeoutOptions.contains(minutes), minutes != idleTimeoutMinutes else { return }
+        idleTimeoutMinutes = minutes
+        defaults.set(minutes, forKey: Self.idleTimeoutKey)
+        reconcile()
+    }
+
+    func stopKeepingAwake() {
+        remoteAwakeState = .off
+        setEnabled(false)
     }
 
     func update(activeCount: Int) {
@@ -134,11 +188,31 @@ final class SleepManager: NSObject, ObservableObject, CBCentralManagerDelegate {
     }
 
     private func reconcile() {
-        if Self.shouldPreventSleep(enabled: isEnabled, activeCount: activeCount) {
+        let nextState = remoteAwakeState.updated(activeCount: activeCount, now: Date(), timeout: idleTimeout)
+        if nextState != remoteAwakeState { remoteAwakeState = nextState }
+        scheduleIdleTimer()
+
+        if remoteAwakeState.isEnabled || Self.shouldPreventSleep(enabled: isEnabled, activeCount: activeCount) {
             preventSleep()
         } else {
             restoreNormalSleep()
         }
+    }
+
+    private func scheduleIdleTimer() {
+        let deadline = idleDeadline
+        guard idleTimer?.fireDate != deadline else { return }
+        idleTimer?.invalidate()
+        idleTimer = nil
+        guard let deadline else { return }
+
+        let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] timer in
+            guard let self, self.idleTimer === timer else { return }
+            self.idleTimer = nil
+            self.reconcile()
+        }
+        idleTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func preventSleep() {
@@ -148,8 +222,7 @@ final class SleepManager: NSObject, ObservableObject, CBCentralManagerDelegate {
             return
         }
         guard batteryPercent().map({ $0 > Self.lowBatteryCutoff }) ?? true else {
-            isEnabled = false
-            defaults.set(false, forKey: Self.enabledKey)
+            stopKeepingAwake()
             message = "Keep-awake stopped because the battery is at or below \(Self.lowBatteryCutoff)%."
             return
         }
@@ -223,9 +296,7 @@ final class SleepManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         batteryTimer?.invalidate()
         batteryTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             guard let self, let percent = self.batteryPercent(), percent <= Self.lowBatteryCutoff else { return }
-            self.isEnabled = false
-            self.defaults.set(false, forKey: Self.enabledKey)
-            self.restoreNormalSleep()
+            self.stopKeepingAwake()
             self.message = "Keep-awake stopped at \(percent)% battery."
         }
     }
@@ -258,17 +329,39 @@ final class SleepManager: NSObject, ObservableObject, CBCentralManagerDelegate {
 }
 
 struct SleepControls: View {
+    private enum Mode {
+        case whileAgentsRun, remoteAccess
+    }
+
     @ObservedObject var manager: SleepManager
-    @State private var showingWarning = false
+    @State private var pendingMode: Mode?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle("Keep awake while agents run", isOn: Binding(
                 get: { manager.isEnabled },
                 set: { enabled in
-                    if enabled { showingWarning = true } else { manager.setEnabled(false) }
+                    if enabled { pendingMode = .whileAgentsRun } else { manager.setEnabled(false) }
                 }
             ))
+
+            Toggle("Keep awake for remote access", isOn: Binding(
+                get: { manager.remoteAwakeState.isEnabled },
+                set: { enabled in
+                    if enabled { pendingMode = .remoteAccess } else { manager.setRemoteAwakeEnabled(false) }
+                }
+            ))
+
+            Picker("Remote idle timeout", selection: Binding(
+                get: { manager.idleTimeoutMinutes },
+                set: { manager.setIdleTimeoutMinutes($0) }
+            )) {
+                ForEach(SleepManager.idleTimeoutOptions, id: \.self) { minutes in
+                    Text(Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes])))
+                        .tag(minutes)
+                }
+            }
+            .pickerStyle(.menu)
 
             Toggle("Turn off Bluetooth when Mac sleeps", isOn: Binding(
                 get: { manager.turnsOffBluetoothOnSleep },
@@ -277,23 +370,26 @@ struct SleepControls: View {
             .toggleStyle(.checkbox)
             .help("Requires Bluetooth permission and AgentWatch to remain running in the menu bar.")
 
-            if showingWarning {
-                Text("The Mac may stay awake with its lid closed. Keep it ventilated and do not place it in a bag while agents are running.")
+            if let mode = pendingMode {
+                Text("The Mac may stay awake with its lid closed. Keep it ventilated and out of bags while keep-awake is active.")
                     .font(.caption)
                     .foregroundColor(.orange)
 
                 HStack {
                     Spacer()
-                    Button("Cancel") { showingWarning = false }
+                    Button("Cancel") { pendingMode = nil }
                     Button("Enable") {
-                        showingWarning = false
-                        manager.setEnabled(true)
+                        pendingMode = nil
+                        switch mode {
+                        case .whileAgentsRun: manager.setEnabled(true)
+                        case .remoteAccess: manager.setRemoteAwakeEnabled(true)
+                        }
                     }
                     .buttonStyle(.borderedProminent)
                 }
             }
 
-            Text(manager.isPreventingSleep ? "Active — \(manager.activeCount) agent\(manager.activeCount == 1 ? "" : "s") running" : "Normal sleep is enabled")
+            sleepStatus
                 .font(.caption)
                 .foregroundColor(manager.isPreventingSleep ? .green : .secondary)
 
@@ -301,8 +397,16 @@ struct SleepControls: View {
                 Text(message).font(.caption).foregroundColor(.orange)
             }
 
-            Button("Restore Normal Sleep") { manager.setEnabled(false) }
+            Button("Restore Normal Sleep") { manager.stopKeepingAwake() }
                 .disabled(!manager.canRestore)
         }
+    }
+
+    private var sleepStatus: Text {
+        if !manager.isPreventingSleep { return Text("Normal sleep is enabled") }
+        if let deadline = manager.idleDeadline {
+            return Text("Normal sleep resumes in \(deadline, style: .timer)")
+        }
+        return Text("Active — \(manager.activeCount) agent\(manager.activeCount == 1 ? "" : "s") running")
     }
 }

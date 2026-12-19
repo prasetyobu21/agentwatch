@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -293,6 +294,8 @@ func (d *Daemon) cleanOrphans() {
 			s.State = ipc.StateOrphaned
 			if stale {
 				s.Summary = "No state update for over 30 minutes"
+			} else if s.Agent == "hermes" {
+				s.Summary = "Hermes process terminated"
 			} else {
 				s.Summary = "Wrapper process terminated"
 			}
@@ -395,6 +398,7 @@ func (d *Daemon) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 func main() {
 	d := NewDaemon()
+	go newOpenCodeMonitor(d).run(context.Background())
 	mux := http.NewServeMux()
 	mux.HandleFunc("/event", d.handleEvent)
 	mux.HandleFunc("/status", d.handleStatus)

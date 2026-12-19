@@ -69,10 +69,11 @@ func (d *Daemon) handleUsage(w http.ResponseWriter, r *http.Request) {
 		index int
 		usage ProviderUsage
 	}
-	results := make(chan result, 2)
+	results := make(chan result, 3)
 	go func() { results <- result{0, fetchClaudeUsage(ctx)} }()
 	go func() { results <- result{1, fetchCodexUsage(ctx)} }()
-	providers := make([]ProviderUsage, 2)
+	go func() { results <- result{2, fetchOpenCodeUsage(ctx)} }()
+	providers := make([]ProviderUsage, 3)
 	for range providers {
 		result := <-results
 		providers[result.index] = result.usage

@@ -57,7 +57,7 @@ func TestInstalledUsageProviders(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	for _, usage := range []ProviderUsage{fetchClaudeUsage(ctx), fetchCodexUsage(ctx)} {
+	for _, usage := range []ProviderUsage{fetchClaudeUsage(ctx), fetchCodexUsage(ctx), fetchOpenCodeUsage(ctx)} {
 		if usage.Error != "" || len(usage.Windows) == 0 {
 			t.Fatalf("%s usage = %#v", usage.Provider, usage)
 		}

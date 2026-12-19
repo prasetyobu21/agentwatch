@@ -128,6 +128,60 @@ func TestAgyPluginIsObservationOnly(t *testing.T) {
 	}
 }
 
+func TestOpenCodeVersionMajor(t *testing.T) {
+	tests := map[string]int{
+		"opencode v2.6.4\n": 2,
+		"2.6.4":             2,
+		"v1.18.29":          1,
+		"v10.0.0":           10,
+		"unknown":           0,
+	}
+	for input, want := range tests {
+		if got := openCodeVersionMajor(input); got != want {
+			t.Fatalf("openCodeVersionMajor(%q) = %d, want %d", input, got, want)
+		}
+	}
+}
+
+func TestInstallOpenCodePluginSkipsV2(t *testing.T) {
+	bin := t.TempDir()
+	script := filepath.Join(bin, "opencode")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'opencode v2.6.4'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	home := t.TempDir()
+	installed, err := installOpenCodePlugin(home)
+	if err != nil || installed {
+		t.Fatalf("installOpenCodePlugin() = (%v, %v), want (false, nil)", installed, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "opencode", "plugins", "agentwatch.ts")); !os.IsNotExist(err) {
+		t.Fatalf("v2 plugin file must not be written: %v", err)
+	}
+}
+
+func TestInstallOpenCodePluginWritesV1Plugin(t *testing.T) {
+	bin := t.TempDir()
+	script := filepath.Join(bin, "opencode")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'opencode 1.18.29'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	home := t.TempDir()
+	installed, err := installOpenCodePlugin(home)
+	if err != nil || !installed {
+		t.Fatalf("installOpenCodePlugin() = (%v, %v), want (true, nil)", installed, err)
+	}
+	path := filepath.Join(home, ".config", "opencode", "plugins", "agentwatch.ts")
+	data, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(data, openCodePlugin()) {
+		t.Fatalf("plugin file = (%q, %v)", data, err)
+	}
+	if installed, err := installOpenCodePlugin(home); err != nil || !installed {
+		t.Fatalf("second installOpenCodePlugin() = (%v, %v)", installed, err)
+	}
+}
+
 func TestOpenCodePluginTracksLifecycleWithoutContent(t *testing.T) {
 	plugin := openCodePlugin()
 	for _, event := range []string{"session.status", "session.idle", "permission.asked", "question.asked", "tool.execute.before"} {
