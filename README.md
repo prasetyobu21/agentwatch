@@ -1,6 +1,6 @@
 # AgentWatch 🕶️
 
-AgentWatch is a lightweight, real-time activity tracker for CLI-based AI coding agents such as Codex CLI, Claude Code, Antigravity (`agy`), and OpenCode. It shows when an agent is working, needs permission or input, or has finished—directly in the macOS menu bar and MacBook notch.
+AgentWatch is a lightweight, real-time activity tracker for Codex CLI, Claude Code, Antigravity (`agy`), OpenCode, and Hermes Agent. It shows when an agent is working, needs permission or input, or has finished in the macOS menu bar and MacBook notch.
 
 > [!IMPORTANT]
 > AgentWatch is an early-access macOS project. There is no signed binary release or Homebrew package yet, so early adopters currently build it from source.
@@ -14,7 +14,7 @@ AgentWatch is a lightweight, real-time activity tracker for CLI-based AI coding 
 - Distinguishes starting, running, tool execution, permission, input, completion, failure, and orphaned states.
 - Shows permission and input attention indicators in the notch.
 - Recognizes Codex's terminal-title activity signal and interactive composer.
-- Tracks ordinary Codex, Claude, Antigravity, and OpenCode launches through lifecycle hooks.
+- Tracks ordinary Codex, Claude, Antigravity, Hermes, and OpenCode sessions through lifecycle hooks; OpenCode v2 progress is read directly from its local event stream.
 - Preserves interactive terminal behavior through a pseudo-terminal (PTY).
 - Runs locally without sending prompts or terminal output to an external AgentWatch service.
 
@@ -26,7 +26,7 @@ AgentWatch is a lightweight, real-time activity tracker for CLI-based AI coding 
 - Git
 - Go 1.26.5 or the version declared in [`go.mod`](go.mod)
 - Xcode Command Line Tools with Swift 5.9 or newer
-- At least one supported CLI agent already installed, such as `codex`, `claude`, `agy`, or `opencode`
+- At least one supported agent already installed (`codex`, `claude`, `agy`, `opencode`, or `hermes`)
 
 Install the Xcode Command Line Tools if needed:
 
@@ -96,6 +96,7 @@ aw hooks install codex
 aw hooks install claude
 aw hooks install agy
 aw hooks install opencode
+aw hooks install hermes
 ```
 
 The command installs these integrations:
@@ -103,7 +104,8 @@ The command installs these integrations:
 - Codex: `~/.codex/hooks.json`
 - Claude: `~/.claude/settings.json`
 - Antigravity: an isolated `agentwatch` plugin through `agy plugin install`
-- OpenCode: `~/.config/opencode/plugins/agentwatch.ts`
+- OpenCode: automatic on OpenCode v2, where the daemon reads the local event stream and installs no plugin; OpenCode v1 still uses `~/.config/opencode/plugins/agentwatch.ts`
+- Hermes: an `agentwatch` plugin in the active Hermes profile, enabled through `hermes plugins enable`
 
 Existing Codex and Claude settings are preserved. Before changing one of their
 existing files, AgentWatch creates an adjacent `.agentwatch.bak` once. The
@@ -112,6 +114,10 @@ change tool permissions. All hooks quietly continue if AgentWatch is not running
 
 Start a new agent session after installing. If Codex asks you to review the new
 commands, open `/hooks` and trust the AgentWatch entries.
+For Hermes, start a new CLI session or restart the local gateway if it is already
+running. To track another Hermes profile, select it before running the installer.
+Hermes may take longer to initialize a fresh profile. The Hermes process and
+AgentWatch daemon must run on the same Mac.
 
 ## Use AgentWatch with an agent
 
@@ -122,6 +128,7 @@ codex
 claude
 agy
 opencode
+hermes
 ```
 
 Arguments are passed directly to each agent:
@@ -133,8 +140,9 @@ agy --continue
 opencode --continue
 ```
 
-The PTY wrapper remains available as a fallback. Wrapped sessions automatically
-suppress their hook events to avoid duplicate entries.
+The PTY wrapper remains available as a fallback. Wrapped Codex, Claude, and
+Antigravity sessions suppress their hook events to avoid duplicate entries.
+Launch Hermes directly when its plugin is installed.
 
 Interactive Codex sessions automatically use inline display mode so AgentWatch can reliably detect when Codex is ready for the next prompt.
 
@@ -149,17 +157,22 @@ Interactive Codex sessions automatically use inline display mode so AgentWatch c
 ### Usage limits
 
 The menu-bar dropdown displays the available account-limit windows for Claude
-Code and Codex, including utilization and reset times. AgentWatch queries Claude
-through its headless `/usage` command and Codex through the local app-server
-rate-limit API. Results are cached for 15 minutes; use the refresh button to
-request a new snapshot.
+Code, Codex, and OpenCode, including utilization and reset times. AgentWatch
+queries Claude through its headless `/usage` command, Codex through the local
+app-server rate-limit API, and OpenCode through its local service API (falling
+back to `opencode api`). Results are cached for 15 minutes; use the refresh
+button to request a new snapshot.
 
-Usage checks run the already-installed CLIs with their existing authentication.
-AgentWatch does not read, copy, or store provider credentials. The checks run
-from a dedicated AgentWatch cache directory, and Claude runs in safe mode so
-usage refreshes do not load project plugins, hooks, or MCP servers.
+Usage checks use the already-installed CLIs with their existing authentication.
+AgentWatch does not copy or store provider credentials. For OpenCode it reads
+the local service password in memory to authenticate requests to the loopback
+server only. The checks run from a dedicated AgentWatch cache directory, and
+Claude runs in safe mode so usage refreshes do not load project plugins, hooks,
+or MCP servers.
 
 Quit AgentWatch from its menu-bar dropdown when you no longer need it. Quitting the app also stops the daemon it started.
+
+Enable **Turn off Bluetooth when Mac sleeps** in the menu-bar dropdown to switch Bluetooth off before sleep. Allow Bluetooth access when macOS asks. AgentWatch must remain running; closing the dropdown is fine, but quitting the app stops sleep handling. Bluetooth stays off after waking until you turn it on again.
 
 ## Update an early-access installation
 
@@ -219,7 +232,7 @@ Make sure:
 
 1. The eye icon is visible in the menu bar.
 2. Hooks were installed with `aw hooks install all` and the agent was restarted.
-3. Codex, Claude, Antigravity, or OpenCode was launched directly after hook installation.
+3. Codex, Claude, Antigravity, OpenCode, or Hermes was launched directly after hook installation (OpenCode v2 sessions are detected automatically while AgentWatch is running).
 4. Port `127.0.0.1:8765` is not already occupied by another program.
 
 Check the daemon snapshot:
@@ -239,7 +252,13 @@ Because Codex and Claude do not emit a hook when the user interrupts a turn, the
 daemon watches only newly appended records in their local session logs while a
 turn is active. It checks for Codex's structured `turn_aborted` event and
 Claude's interruption marker. Record contents are not retained, exposed through
-the API, or transmitted elsewhere.
+the API, or transmitted elsewhere. Hermes reports successful, interrupted, and
+failed turns through its own lifecycle hooks.
+
+For OpenCode v2, the daemon subscribes to the local OpenCode server's event
+stream and reads only session IDs, state markers, and tool names. Prompts, tool
+arguments, and outputs are ignored. It reads the local service address and
+password in memory to connect to that loopback server.
 
 The fallback wrapper temporarily examines a small recent-output buffer and
 terminal-screen model in memory to classify activity. It records only
@@ -254,14 +273,15 @@ The terminal application may independently retain visible content in its scrollb
 
 ```mermaid
 graph TD
-    A["Codex, Claude, Antigravity, and OpenCode hooks"] -- "structured lifecycle events" --> B["Local Daemon (agentwatchd)"]
+    A["Codex, Claude, Antigravity, Hermes, and OpenCode v1 hooks"] -- "structured lifecycle events" --> B["Local Daemon (agentwatchd)"]
+    O["OpenCode v2 local event stream"] -- "session lifecycle events" --> B
     F["Codex and Claude local session logs"] -- "cancellation records" --> B
     E["CLI Wrapper (aw fallback)"] -- "state events" --> B
     C["macOS App (AgentWatch)"] -- "local status stream" --> B
     C -- "renders" --> D["Notch and Menu Bar"]
 ```
 
-1. **Hooks:** Codex, Claude, and Antigravity invoke the local `aw hook` relay; OpenCode uses its local plugin API. Both emit normalized state metadata without participating in tool permission decisions.
+1. **Hooks** use the local `aw hook` relay for Codex, Claude, and Antigravity and local plugins for OpenCode v1 and Hermes. OpenCode v2 is read directly from its local server event stream; no plugin is installed. They emit normalized state metadata without participating in tool permission decisions.
 2. **CLI wrapper (`aw`):** Provides PTY-based tracking as a fallback.
 3. **Daemon (`agentwatchd`):** Coordinates sessions on `127.0.0.1:8765` and publishes snapshots and server-sent events.
 4. **macOS app (`AgentWatch`):** Starts the bundled daemon, consumes its local state stream, and renders the menu-bar and notch interfaces.

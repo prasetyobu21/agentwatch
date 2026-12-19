@@ -1,0 +1,3 @@
+name: agentwatch
+version: 1.0.0
+description: Shares Hermes activity status with the local AgentWatch menu bar app.

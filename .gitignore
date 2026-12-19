@@ -1,3 +1,5 @@
 apps/.build
 bin/
 graphify-out/
+AgentWatch.app/
+.DS_Store

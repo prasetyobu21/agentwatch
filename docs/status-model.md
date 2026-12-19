@@ -17,6 +17,10 @@ direct CLI sessions, the daemon tails only records appended to the local session
 log after a turn starts and recognizes their cancellation markers. It does not
 retain or transmit transcript content.
 
+OpenCode v2 publishes session lifecycle events from its local server. The
+daemon subscribes to that stream and normalizes execution, tool, permission,
+form, and idle events without retaining prompts, tool arguments, or outputs.
+
 The daemon exposes a current snapshot at `GET /v1/status` and a local SSE stream
 at `GET /v1/events`. Events have per-daemon monotonic sequence numbers. Clients
 should reconnect with `Last-Event-ID` and recover with a snapshot whenever a

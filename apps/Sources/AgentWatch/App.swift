@@ -161,12 +161,20 @@ struct UsageSection: View {
                     .font(.system(size: 10, design: .monospaced))
             }
             ProgressView(value: min(max(window.usedPercent, 0), 100), total: 100)
-                .tint(provider == "Claude" ? .orange : .blue)
+                .tint(usageTint(provider: provider))
             if let reset = resetLabel(window) {
                 Text(reset)
                     .font(.system(size: 9))
                     .foregroundColor(.secondary)
             }
+        }
+    }
+
+    private func usageTint(provider: String) -> Color {
+        switch provider {
+        case "Claude": return .orange
+        case "OpenCode": return .purple
+        default: return .blue
         }
     }
 
@@ -540,21 +548,16 @@ struct NotchView: View {
             for (id, session) in newSessions {
                 if let oldSession = previousSessions[id] {
                     let wasWorking = ["starting", "running", "executing_tool", "permission_resolving"].contains(oldSession.state)
-                    // Permission/input states are attention requests, never a
-                    // completion. Interactive agents report a completed turn
-                    // through their normal idle prompt.
-                    // Older wrappers only report an ambiguous Waiting state.
-                    // The daemon maps it to idle, but it must not produce a
-                    // false completion animation. New screen-classified idle
-                    // states still represent a completed interactive turn.
-                    let isDone = session.state == "completed" ||
-                        (session.state == "idle" && session.source != "legacy-event")
-                    if wasWorking && isDone {
+                    if wasWorking && session.isSuccessfulCompletion {
                         // Approval TUIs can briefly paint an idle-looking
                         // composer before their permission menu. Only announce
                         // completion if this state survives the redraw.
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                            guard daemonClient.sessions[id]?.state == session.state else { return }
+                            guard let latest = daemonClient.sessions[id], latest.state == session.state,
+                                  latest.isSuccessfulCompletion else { return }
+                            // Hermes reports one canonical turn outcome, so a
+                            // newer event supersedes this pending animation.
+                            if session.agent == "hermes" && latest.sequence != session.sequence { return }
                             doneCount += 1
                             showingDone = true
 

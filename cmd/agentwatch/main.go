@@ -431,29 +431,62 @@ func openCodePlugin() []byte {
 `)
 }
 
-func installOpenCodePlugin(home string) error {
-	if _, err := exec.LookPath("opencode"); err != nil {
-		return errors.New("opencode is not installed")
+func openCodeVersionMajor(output string) int {
+	fields := strings.Fields(output)
+	if len(fields) == 0 {
+		return 0
+	}
+	version := strings.TrimPrefix(fields[len(fields)-1], "v")
+	first := version
+	if index := strings.IndexByte(first, '.'); index >= 0 {
+		first = first[:index]
+	}
+	major, err := strconv.Atoi(first)
+	if err != nil {
+		return 0
+	}
+	return major
+}
+
+func installOpenCodePlugin(home string) (bool, error) {
+	opencode, err := exec.LookPath("opencode")
+	if err != nil {
+		return false, errors.New("opencode is not installed")
+	}
+	if output, err := exec.Command(opencode, "--version").Output(); err == nil && openCodeVersionMajor(string(output)) >= 2 {
+		// OpenCode v2 tracks progress through its local server event stream, and
+		// V1 plugins do not run in V2, so no plugin file is written.
+		return false, nil
 	}
 	path := filepath.Join(home, ".config", "opencode", "plugins", "agentwatch.ts")
 	want := openCodePlugin()
 	if got, err := os.ReadFile(path); err == nil {
 		if bytes.Equal(got, want) {
-			return nil
+			return true, nil
 		}
-		return fmt.Errorf("refusing to replace existing plugin at %s", path)
+		return false, fmt.Errorf("refusing to replace existing plugin at %s", path)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		return false, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
+		return false, err
 	}
-	return os.WriteFile(path, want, 0600)
+	if err := os.WriteFile(path, want, 0600); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
+const hooksInstallUsage = "aw hooks install <codex|claude|agy|opencode|hermes|all>"
+
 func runHooksCommand(args []string) error {
-	if len(args) != 2 || args[0] != "install" || (args[1] != "codex" && args[1] != "claude" && args[1] != "agy" && args[1] != "opencode" && args[1] != "all") {
-		return errors.New("usage: aw hooks install <codex|claude|agy|opencode|all>")
+	if len(args) != 2 || args[0] != "install" {
+		return errors.New("usage: " + hooksInstallUsage)
+	}
+	switch args[1] {
+	case "codex", "claude", "agy", "opencode", "hermes", "all":
+	default:
+		return errors.New("usage: " + hooksInstallUsage)
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -470,11 +503,10 @@ func runHooksCommand(args []string) error {
 	agents := []string{args[1]}
 	if args[1] == "all" {
 		agents = []string{"codex", "claude"}
-		if _, err := exec.LookPath("agy"); err == nil {
-			agents = append(agents, "agy")
-		}
-		if _, err := exec.LookPath("opencode"); err == nil {
-			agents = append(agents, "opencode")
+		for _, agent := range []string{"agy", "opencode", "hermes"} {
+			if _, err := exec.LookPath(agent); err == nil {
+				agents = append(agents, agent)
+			}
 		}
 	}
 	for _, agent := range agents {
@@ -486,10 +518,22 @@ func runHooksCommand(args []string) error {
 			continue
 		}
 		if agent == "opencode" {
-			if err := installOpenCodePlugin(home); err != nil {
+			installed, err := installOpenCodePlugin(home)
+			if err != nil {
 				return fmt.Errorf("opencode: %w", err)
 			}
-			fmt.Println("opencode hooks installed as the isolated agentwatch plugin")
+			if installed {
+				fmt.Println("opencode hooks installed as the isolated agentwatch plugin")
+			} else {
+				fmt.Println("opencode sessions are tracked automatically; no plugin is needed")
+			}
+			continue
+		}
+		if agent == "hermes" {
+			if err := installHermesPlugin(); err != nil {
+				return fmt.Errorf("hermes: %w", err)
+			}
+			fmt.Println("hermes hooks installed as the isolated agentwatch plugin")
 			continue
 		}
 		path := filepath.Join(home, "."+agent, "hooks.json")
@@ -1008,7 +1052,7 @@ func (pw *ParserWriter) deliverEvent(event ipc.AgentEvent) {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Println("Usage: aw <command> [args...] | aw hooks install <codex|claude|agy|opencode|all>")
+		fmt.Println("Usage: aw <command> [args...] | " + hooksInstallUsage)
 		os.Exit(1)
 	}
 	if os.Args[1] == "hook" {
