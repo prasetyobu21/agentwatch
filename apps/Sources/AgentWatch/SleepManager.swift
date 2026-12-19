@@ -3,7 +3,6 @@ import CoreBluetooth
 import IOBluetooth
 import IOKit
 import IOKit.ps
-import SwiftUI
 
 @_silgen_name("IOBluetoothPreferenceSetControllerPowerState")
 private func setBluetoothPowerState(_ state: Int32)
@@ -325,88 +324,5 @@ final class SleepManager: NSObject, ObservableObject, CBCentralManagerDelegate {
         defer { IOObjectRelease(service) }
         return IORegistryEntryCreateCFProperty(service, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?
             .takeRetainedValue() as? Bool ?? false
-    }
-}
-
-struct SleepControls: View {
-    private enum Mode {
-        case whileAgentsRun, remoteAccess
-    }
-
-    @ObservedObject var manager: SleepManager
-    @State private var pendingMode: Mode?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle("Keep awake while agents run", isOn: Binding(
-                get: { manager.isEnabled },
-                set: { enabled in
-                    if enabled { pendingMode = .whileAgentsRun } else { manager.setEnabled(false) }
-                }
-            ))
-
-            Toggle("Keep awake for remote access", isOn: Binding(
-                get: { manager.remoteAwakeState.isEnabled },
-                set: { enabled in
-                    if enabled { pendingMode = .remoteAccess } else { manager.setRemoteAwakeEnabled(false) }
-                }
-            ))
-
-            Picker("Remote idle timeout", selection: Binding(
-                get: { manager.idleTimeoutMinutes },
-                set: { manager.setIdleTimeoutMinutes($0) }
-            )) {
-                ForEach(SleepManager.idleTimeoutOptions, id: \.self) { minutes in
-                    Text(Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes])))
-                        .tag(minutes)
-                }
-            }
-            .pickerStyle(.menu)
-
-            Toggle("Turn off Bluetooth when Mac sleeps", isOn: Binding(
-                get: { manager.turnsOffBluetoothOnSleep },
-                set: { manager.setTurnsOffBluetoothOnSleep($0) }
-            ))
-            .toggleStyle(.checkbox)
-            .help("Requires Bluetooth permission and AgentWatch to remain running in the menu bar.")
-
-            if let mode = pendingMode {
-                Text("The Mac may stay awake with its lid closed. Keep it ventilated and out of bags while keep-awake is active.")
-                    .font(.caption)
-                    .foregroundColor(.orange)
-
-                HStack {
-                    Spacer()
-                    Button("Cancel") { pendingMode = nil }
-                    Button("Enable") {
-                        pendingMode = nil
-                        switch mode {
-                        case .whileAgentsRun: manager.setEnabled(true)
-                        case .remoteAccess: manager.setRemoteAwakeEnabled(true)
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-            }
-
-            sleepStatus
-                .font(.caption)
-                .foregroundColor(manager.isPreventingSleep ? .green : .secondary)
-
-            if let message = manager.message {
-                Text(message).font(.caption).foregroundColor(.orange)
-            }
-
-            Button("Restore Normal Sleep") { manager.stopKeepingAwake() }
-                .disabled(!manager.canRestore)
-        }
-    }
-
-    private var sleepStatus: Text {
-        if !manager.isPreventingSleep { return Text("Normal sleep is enabled") }
-        if let deadline = manager.idleDeadline {
-            return Text("Normal sleep resumes in \(deadline, style: .timer)")
-        }
-        return Text("Active — \(manager.activeCount) agent\(manager.activeCount == 1 ? "" : "s") running")
     }
 }

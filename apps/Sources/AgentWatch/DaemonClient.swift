@@ -67,6 +67,7 @@ final class DaemonClient: NSObject, ObservableObject, URLSessionDataDelegate {
     @Published var usageProviders: [ProviderUsage] = []
     @Published var isLoadingUsage = false
     @Published var usageError: String?
+    @Published var isConnected = false
 
     private var fallbackTimer: AnyCancellable?
     private var streamSession: URLSession?
@@ -118,9 +119,17 @@ final class DaemonClient: NSObject, ObservableObject, URLSessionDataDelegate {
         // event arriving while the request is in flight must be preserved.
         let knownSequences = sessions.mapValues(\.sequence)
         URLSession.shared.dataTask(with: url) { [weak self] data, _, error in
-            guard let self, error == nil, let data else { return }
-            guard let decoded = try? JSONDecoder().decode([String: AgentSession].self, from: data) else { return }
+            guard let self else { return }
+            guard error == nil, let data else {
+                DispatchQueue.main.async { self.isConnected = false }
+                return
+            }
+            guard let decoded = try? JSONDecoder().decode([String: AgentSession].self, from: data) else {
+                DispatchQueue.main.async { self.isConnected = true }
+                return
+            }
             DispatchQueue.main.async {
+                self.isConnected = true
                 for (id, sequence) in knownSequences where decoded[id] == nil && self.sessions[id]?.sequence == sequence {
                     self.sessions.removeValue(forKey: id)
                 }
@@ -178,6 +187,7 @@ final class DaemonClient: NSObject, ObservableObject, URLSessionDataDelegate {
         let json = String(dataLine.dropFirst(6)).data(using: .utf8)!
         guard let event = try? JSONDecoder().decode(AgentSession.self, from: json) else { return }
         DispatchQueue.main.async {
+            self.isConnected = true
             guard event.sequence > (self.sessions[event.sessionID]?.sequence ?? 0) else { return }
             self.sessions[event.sessionID] = event
             self.lastEventID = max(self.lastEventID, event.sequence)

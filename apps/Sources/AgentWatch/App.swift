@@ -9,190 +9,12 @@ struct AgentWatchApp: App {
 
     var body: some Scene {
         MenuBarExtra("AgentWatch", systemImage: (appDelegate.daemonClient.globalStatus == "Running" || appDelegate.daemonClient.globalStatus == "Initializing") ? "bolt.fill" : "eye") {
-            VStack(spacing: 12) {
-                Text("Active Agents")
-                    .font(.headline)
-                
-                Divider()
-                
-                let activeSessions = Array(appDelegate.daemonClient.sessions.values).filter(\.isActive)
-                if activeSessions.isEmpty {
-                    Text("No active agents (Idle)")
-                        .foregroundColor(.gray)
-                        .font(.subheadline)
-                        .padding(.vertical, 8)
-                } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(activeSessions, id: \.sessionID) { session in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(session.agentName)
-                                        .font(.system(size: 13, weight: .semibold))
-                                    if let msg = session.message, !msg.isEmpty {
-                                        Text(msg)
-                                            .font(.system(size: 11))
-                                            .foregroundColor(.gray)
-                                    }
-                                }
-                                Spacer()
-                                
-                                Text(session.state.replacingOccurrences(of: "_", with: " ").capitalized)
-                                    .font(.system(size: 10, weight: .bold))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(statusColor(session.state).opacity(0.15))
-                                    .foregroundColor(statusColor(session.state))
-                                    .cornerRadius(4)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-                
-                Divider()
-
-                UsageSection(client: appDelegate.daemonClient)
-
-                Divider()
-
-                SleepControls(manager: appDelegate.sleepManager)
-
-                Divider()
-
-                Button("Quit") {
-                    NSApplication.shared.terminate(nil)
-                }
-            }
-            .padding()
-            .frame(width: 300)
-            .onAppear {
-                appDelegate.daemonClient.fetchUsage()
-            }
+            AgentWatchPanel(
+                client: appDelegate.daemonClient,
+                sleepManager: appDelegate.sleepManager
+            )
         }
         .menuBarExtraStyle(.window)
-    }
-
-    func statusColor(_ state: String) -> Color {
-        switch state {
-        case "starting": return .blue
-        case "running", "executing_tool": return .white
-        case "permission_required", "permission_resolving": return .orange
-        case "input_required": return .yellow
-        case "completed": return .green
-        case "failed": return .red
-        case "orphaned": return .gray
-        default: return .primary
-        }
-    }
-}
-
-struct UsageSection: View {
-    @ObservedObject var client: DaemonClient
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Usage")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                if client.isLoadingUsage {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-                Button {
-                    client.fetchUsage(force: true)
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .buttonStyle(.plain)
-                .disabled(client.isLoadingUsage)
-                .help("Refresh usage")
-            }
-
-            if let error = client.usageError, client.usageProviders.isEmpty {
-                Text(error)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            } else if client.usageProviders.isEmpty && client.isLoadingUsage {
-                Text("Loading account limits...")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-
-            ForEach(client.usageProviders) { provider in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(provider.provider)
-                        .font(.system(size: 12, weight: .semibold))
-
-                    if let error = provider.error, provider.windows?.isEmpty != false {
-                        Text(error)
-                            .font(.system(size: 10))
-                            .foregroundColor(.secondary)
-                    }
-
-                    ForEach(provider.windows ?? []) { window in
-                        usageRow(window, provider: provider.provider)
-                    }
-
-                    if provider.stale == true {
-                        Text("Refresh failed; showing cached data")
-                            .font(.system(size: 9))
-                            .foregroundColor(.orange)
-                    }
-
-                    if let message = provider.message, !message.isEmpty {
-                        Text(message)
-                            .font(.system(size: 9))
-                            .foregroundColor(.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-        }
-    }
-
-    private func usageRow(_ window: UsageWindow, provider: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text(window.label)
-                    .font(.system(size: 10, weight: .medium))
-                Spacer()
-                Text(percentText(window.usedPercent))
-                    .font(.system(size: 10, design: .monospaced))
-            }
-            ProgressView(value: min(max(window.usedPercent, 0), 100), total: 100)
-                .tint(usageTint(provider: provider))
-            if let reset = resetLabel(window) {
-                Text(reset)
-                    .font(.system(size: 9))
-                    .foregroundColor(.secondary)
-            }
-        }
-    }
-
-    private func usageTint(provider: String) -> Color {
-        switch provider {
-        case "Claude": return .orange
-        case "OpenCode": return .purple
-        default: return .blue
-        }
-    }
-
-    private func percentText(_ percent: Double) -> String {
-        if percent.rounded() == percent {
-            return "\(Int(percent))% used"
-        }
-        return String(format: "%.1f%% used", percent)
-    }
-
-    private func resetLabel(_ window: UsageWindow) -> String? {
-        if let resetText = window.resetText, !resetText.isEmpty {
-            return "Resets \(resetText)"
-        }
-        guard let resetsAt = window.resetsAt, resetsAt > 0 else { return nil }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMM d 'at' h:mm a"
-        return "Resets \(formatter.string(from: Date(timeIntervalSince1970: TimeInterval(resetsAt))))"
     }
 }
 
@@ -389,14 +211,48 @@ struct NotchView: View {
     let notchWidth: CGFloat
     let notchHeight: CGFloat
     
-    @State private var previousSessions: [String: AgentSession] = [:]
-    @State private var showingDone: Bool = false
-    @State private var doneCount: Int = 0
-    @State private var doneTimer: Timer? = nil
-    @State private var displayedAttentionKind: String? = nil
-    @State private var displayedAttentionCount: Int = 0
-    @State private var attentionShownAt: Date = .distantPast
-    @State private var attentionTimer: Timer? = nil
+    // SwiftUI's @State macro plugin ships only with full Xcode; the Command
+    // Line Tools toolchain needs the expanded storage written out by hand.
+    private var _previousSessions: State<[String: AgentSession]> = State(initialValue: [:])
+    private var previousSessions: [String: AgentSession] {
+        get { _previousSessions.wrappedValue }
+        nonmutating set { _previousSessions.wrappedValue = newValue }
+    }
+    private var _showingDone: State<Bool> = State(initialValue: false)
+    private var showingDone: Bool {
+        get { _showingDone.wrappedValue }
+        nonmutating set { _showingDone.wrappedValue = newValue }
+    }
+    private var _doneCount: State<Int> = State(initialValue: 0)
+    private var doneCount: Int {
+        get { _doneCount.wrappedValue }
+        nonmutating set { _doneCount.wrappedValue = newValue }
+    }
+    private var _doneTimer: State<Timer?> = State(initialValue: nil)
+    private var doneTimer: Timer? {
+        get { _doneTimer.wrappedValue }
+        nonmutating set { _doneTimer.wrappedValue = newValue }
+    }
+    private var _displayedAttentionKind: State<String?> = State(initialValue: nil)
+    private var displayedAttentionKind: String? {
+        get { _displayedAttentionKind.wrappedValue }
+        nonmutating set { _displayedAttentionKind.wrappedValue = newValue }
+    }
+    private var _displayedAttentionCount: State<Int> = State(initialValue: 0)
+    private var displayedAttentionCount: Int {
+        get { _displayedAttentionCount.wrappedValue }
+        nonmutating set { _displayedAttentionCount.wrappedValue = newValue }
+    }
+    private var _attentionShownAt: State<Date> = State(initialValue: .distantPast)
+    private var attentionShownAt: Date {
+        get { _attentionShownAt.wrappedValue }
+        nonmutating set { _attentionShownAt.wrappedValue = newValue }
+    }
+    private var _attentionTimer: State<Timer?> = State(initialValue: nil)
+    private var attentionTimer: Timer? {
+        get { _attentionTimer.wrappedValue }
+        nonmutating set { _attentionTimer.wrappedValue = newValue }
+    }
     
     var activeCount: Int {
         activeSessions.count
@@ -624,8 +480,16 @@ struct ProgressIcon: View {
     
     // Braille spinner frames matching agy's animation
     private let frames = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"]
-    @State private var frameIndex = 0
-    @State private var timer: Timer? = nil
+    private var _frameIndex: State<Int> = State(initialValue: 0)
+    private var frameIndex: Int {
+        get { _frameIndex.wrappedValue }
+        nonmutating set { _frameIndex.wrappedValue = newValue }
+    }
+    private var _timer: State<Timer?> = State(initialValue: nil)
+    private var timer: Timer? {
+        get { _timer.wrappedValue }
+        nonmutating set { _timer.wrappedValue = newValue }
+    }
     
     var body: some View {
         ZStack {
